@@ -1,0 +1,940 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>影子考古 · Shadow Archaeology</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;1,300&display=swap');
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #0a0604; overflow: hidden; height: 100vh; cursor: none; }
+    canvas { display: block; }
+
+    #start-overlay {
+      position: fixed; inset: 0; z-index: 300;
+      background: #0a0604;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      transition: opacity 2s ease;
+    }
+    #start-overlay.hidden { opacity: 0; pointer-events: none; }
+    #start-overlay h1 {
+      font-family: 'Cormorant Garamond', serif;
+      font-weight: 300; font-style: italic;
+      color: #c8a060; font-size: 42px;
+      letter-spacing: 8px; margin-bottom: 8px;
+      text-shadow: 0 0 40px rgba(200,140,60,0.3);
+    }
+    #start-overlay h2 {
+      font-family: 'Cormorant Garamond', serif;
+      font-weight: 300; color: rgba(200,160,96,0.5);
+      font-size: 16px; letter-spacing: 12px;
+      text-transform: uppercase; margin-bottom: 50px;
+    }
+    #start-btn {
+      background: transparent;
+      border: 1px solid rgba(200,160,96,0.3);
+      color: rgba(200,160,96,0.7);
+      padding: 16px 50px;
+      font-family: 'Cormorant Garamond', serif;
+      font-size: 15px; font-style: italic;
+      letter-spacing: 6px; cursor: pointer;
+      transition: all 0.6s;
+    }
+    #start-btn:hover {
+      border-color: rgba(200,160,96,0.7);
+      color: #c8a060;
+      text-shadow: 0 0 20px rgba(200,140,60,0.4);
+    }
+
+    #loading-overlay {
+      position: fixed; inset: 0; z-index: 200;
+      background: #0a0604;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      transition: opacity 1.5s ease;
+    }
+    #loading-overlay.hidden { opacity: 0; pointer-events: none; }
+    #loading-overlay p {
+      font-family: 'Cormorant Garamond', serif;
+      font-style: italic; color: rgba(200,160,96,0.5);
+      font-size: 14px; letter-spacing: 4px;
+      animation: flicker 2s ease-in-out infinite;
+    }
+    @keyframes flicker {
+      0%, 100% { opacity: 0.3; } 30% { opacity: 0.7; }
+      50% { opacity: 0.5; } 70% { opacity: 0.9; } 90% { opacity: 0.4; }
+    }
+
+    #hud-bottom {
+      position: fixed; bottom: 30px; left: 50%;
+      transform: translateX(-50%);
+      z-index: 10; pointer-events: none; text-align: center;
+    }
+    #hud-status {
+      font-family: 'Cormorant Garamond', serif;
+      font-style: italic; font-size: 14px;
+      color: rgba(200,160,96,0.4); letter-spacing: 4px;
+      transition: all 0.5s;
+    }
+
+    #imprint-count {
+      position: fixed; top: 24px; right: 30px;
+      font-family: 'Cormorant Garamond', serif;
+      font-style: italic; font-size: 13px;
+      color: rgba(200,160,96,0.3); letter-spacing: 3px;
+      z-index: 10; pointer-events: none;
+    }
+    #sound-toggle {
+      position: fixed; top: 24px; left: 30px; z-index: 50;
+      background: transparent;
+      border: 1px solid rgba(200,160,96,0.15);
+      color: rgba(200,160,96,0.35);
+      padding: 5px 12px;
+      font-family: 'Cormorant Garamond', serif;
+      font-size: 12px; font-style: italic;
+      letter-spacing: 2px; cursor: pointer; transition: all 0.3s;
+    }
+    #sound-toggle:hover {
+      border-color: rgba(200,160,96,0.4);
+      color: rgba(200,160,96,0.6);
+    }
+  </style>
+</head>
+<body>
+
+<div id="start-overlay">
+  <h1>影子考古</h1>
+  <h2>Shadow Archaeology</h2>
+  <button id="start-btn">Enter the Cave · 进入洞穴</button>
+</div>
+<div id="loading-overlay">
+  <p>Awakening ancient walls...</p>
+</div>
+
+<div id="hud-bottom">
+  <div id="hud-status">stand before the wall</div>
+</div>
+<div id="imprint-count"></div>
+<button id="sound-toggle">♪ Sound</button>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+<script src="https://unpkg.com/ml5@0.12.2/dist/ml5.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+
+<script>
+// ================================================================
+//  影子考古 · Shadow Archaeology v2
+//  — relaxed stillness, artistic progress glyph, depth colors —
+// ================================================================
+
+let video, poseNet, pose = null;
+let bodyDetected = false, modelReady = false;
+let audioStarted = false, soundOn = true;
+let prevKeypoints = null;
+
+let caveWallBuffer, imprintBuffer, fireLightBuffer;
+
+let smoothMotion = 0, globalMotion = 0;
+let stillTimer = 0;
+let isImprinting = false, imprintProgress = 0;
+let imprintCount = 0, lastImprintTime = 0;
+let smoothedKP = null;
+
+// ★ Depth estimation
+let bodyDepth = 0.5;       // 0=close, 1=far — estimated from shoulder width
+let smoothDepth = 0.5;
+
+let embers = [], dustMotes = [];
+let fireIntensity = 0.7, firePhase = 0;
+
+// Audio
+let fireCrackle, caveDrone, imprintTone, windNoise;
+let droneFilter, crackleFilter;
+
+// ★★ RELAXED stillness: higher motion tolerance, slower decay
+const STILL_MOTION_THRESHOLD = 0.18;  // was 0.06 — much more forgiving
+const STILL_THRESHOLD = 120;          // was 90 — ~2 seconds
+const IMPRINT_DURATION = 75;          // ~1.25 seconds to burn
+const STILL_DECAY_RATE = 1;           // was 3 — progress decays slowly
+
+const SHADOW_COLOR = [15, 8, 4];
+const OCHRE_PIGMENT = [160, 90, 30];
+const FIRE_COLOR = [220, 140, 50];
+
+const BODY_CONNECTIONS = [
+  [5,6],[5,7],[7,9],[6,8],[8,10],
+  [5,11],[6,12],[11,12],
+  [11,13],[13,15],[12,14],[14,16],
+];
+const BODY_CHAINS = [
+  [9,7,5,6,8,10],
+  [5,11,13,15],
+  [6,12,14,16],
+  [11,12],
+];
+const BODY_REGIONS = {
+  head:[0,1,2,3,4], torso:[5,6,11,12],
+  leftArm:[5,7,9], rightArm:[6,8,10],
+  leftLeg:[11,13,15], rightLeg:[12,14,16],
+};
+
+// ─────────────────────────────────────
+//  Depth → Color Mapping
+//  close (large silhouette) = warm red/crimson
+//  medium = classic ochre/sienna
+//  far (small silhouette) = cool blue-grey/indigo
+// ─────────────────────────────────────
+function getDepthColor(depth) {
+  // depth: 0 = very close, 1 = very far
+  let d = constrain(depth, 0, 1);
+  let r, g, b;
+  if (d < 0.35) {
+    // Close: warm crimson / terracotta
+    let t = d / 0.35;
+    r = lerp(140, 120, t);
+    g = lerp(25, 50, t);
+    b = lerp(15, 25, t);
+  } else if (d < 0.65) {
+    // Medium: classic ochre / sienna
+    let t = (d - 0.35) / 0.3;
+    r = lerp(120, 70, t);
+    g = lerp(50, 55, t);
+    b = lerp(25, 50, t);
+  } else {
+    // Far: cool slate blue / indigo
+    let t = (d - 0.65) / 0.35;
+    r = lerp(70, 40, t);
+    g = lerp(55, 50, t);
+    b = lerp(50, 90, t);
+  }
+  return [r, g, b];
+}
+
+function getDepthPigmentColor(depth) {
+  let d = constrain(depth, 0, 1);
+  if (d < 0.35) return [180, 50, 20];   // red pigment
+  if (d < 0.65) return [160, 90, 30];   // ochre pigment
+  return [60, 70, 120];                 // blue-grey pigment
+}
+
+function estimateDepth() {
+  if (!smoothedKP) return 0.5;
+  let kp = smoothedKP;
+  // Use shoulder width as proxy for distance
+  if (kp[5] && kp[6] && kp[5].score > 0.2 && kp[6].score > 0.2) {
+    let shoulderWidth = dist(kp[5].x, kp[5].y, kp[6].x, kp[6].y);
+    // Normalize: ~300px shoulders = very close, ~80px = very far
+    let normalized = constrain(map(shoulderWidth, 80, 350, 1, 0), 0, 1);
+    return normalized;
+  }
+  return 0.5;
+}
+
+// ─────────────────────────────────────
+//  Cave Wall Texture
+// ─────────────────────────────────────
+function generateCaveWall() {
+  caveWallBuffer.loadPixels();
+  let w = caveWallBuffer.width, h = caveWallBuffer.height;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let n1 = noise(x*0.004, y*0.004);
+      let n2 = noise(x*0.012+100, y*0.012+100);
+      let n3 = noise(x*0.035+200, y*0.035+200);
+      let n4 = noise(x*0.08+300, y*0.08+300);
+      let rockVal = n1*0.45 + n2*0.28 + n3*0.18 + n4*0.09;
+
+      let crack = noise(x*0.025+500, y*0.008+500);
+      crack = (crack > 0.62 && crack < 0.64) ? 0.3 : 1.0;
+      let drip = noise(x*0.02+700, y*0.002+700);
+      drip = drip > 0.55 ? 1.0 - (drip-0.55)*1.5 : 1.0;
+      let cx2 = x/w-0.5, cy2 = y/h-0.5;
+      let vignette = max(0.25, min(1.0, 1.0-(cx2*cx2+cy2*cy2)*1.2));
+
+      let brightness = rockVal * crack * drip * vignette;
+      let hue = noise(x*0.006+400, y*0.006+400);
+      let r, g, b;
+      if (hue < 0.4) { r=lerp(25,75,brightness); g=lerp(18,52,brightness); b=lerp(14,35,brightness); }
+      else if (hue < 0.7) { r=lerp(30,95,brightness); g=lerp(20,60,brightness); b=lerp(12,32,brightness); }
+      else { r=lerp(35,110,brightness); g=lerp(25,75,brightness); b=lerp(14,38,brightness); }
+
+      let mineral = noise(x*0.05+900, y*0.05+900);
+      if (mineral > 0.78) {
+        let mf = (mineral-0.78)*5;
+        r=lerp(r,140,mf*0.3); g=lerp(g,110,mf*0.3); b=lerp(b,70,mf*0.3);
+      }
+      let idx = (y*w+x)*4;
+      caveWallBuffer.pixels[idx]=r; caveWallBuffer.pixels[idx+1]=g;
+      caveWallBuffer.pixels[idx+2]=b; caveWallBuffer.pixels[idx+3]=255;
+    }
+  }
+  caveWallBuffer.updatePixels();
+}
+
+// ─────────────────────────────────────
+//  Embers & Dust
+// ─────────────────────────────────────
+class Ember {
+  constructor() { this.reset(); }
+  reset() {
+    let side = random()<0.5 ? -0.15 : 1.15;
+    this.x = width*side; this.y = height*random(0.7,1.1);
+    this.vx = (0.5-side)*random(0.3,1.2); this.vy = random(-1.5,-0.3);
+    this.size = random(1.5,4); this.life = 1.0;
+    this.decay = random(0.003,0.012); this.brightness = random(0.6,1.0);
+    this.flicker = random(TWO_PI);
+  }
+  update() {
+    this.x += this.vx + sin(frameCount*0.03+this.flicker)*0.3;
+    this.y += this.vy; this.vy -= 0.003; this.life -= this.decay;
+    if (this.life <= 0) this.reset();
+  }
+  display() {
+    let f = (1+sin(frameCount*0.1+this.flicker))*0.5;
+    let a = this.life*(0.6+f*0.4)*255, b2 = this.brightness;
+    noStroke();
+    fill(255*b2,160*b2,40*b2,a*0.2); ellipse(this.x,this.y,this.size*5,this.size*5);
+    fill(255*b2,(180+60*f)*b2,(60+40*f)*b2,a); ellipse(this.x,this.y,this.size,this.size);
+    fill(255,240,200,a*0.7); ellipse(this.x,this.y,this.size*0.3,this.size*0.3);
+  }
+}
+class DustMote {
+  constructor() {
+    this.x=random(width); this.y=random(height);
+    this.size=random(0.5,2.5); this.vx=random(-0.15,0.15);
+    this.vy=random(-0.1,0.1); this.phase=random(TWO_PI); this.alpha=random(15,50);
+  }
+  update() {
+    this.x += this.vx+sin(frameCount*0.008+this.phase)*0.2;
+    this.y += this.vy+cos(frameCount*0.006+this.phase)*0.15;
+    if(this.x<-10)this.x=width+10; if(this.x>width+10)this.x=-10;
+    if(this.y<-10)this.y=height+10; if(this.y>height+10)this.y=-10;
+  }
+  display(fi) {
+    let f=(1+sin(frameCount*0.02+this.phase))*0.5;
+    noStroke(); fill(200,160,100,this.alpha*(0.3+fi*0.7)*f);
+    ellipse(this.x,this.y,this.size,this.size);
+  }
+}
+
+// ─────────────────────────────────────
+//  Fire
+// ─────────────────────────────────────
+function updateFireLight() {
+  firePhase += 0.05;
+  fireIntensity = 0.55 + sin(firePhase)*0.12 + sin(firePhase*2.3)*0.08
+    + sin(firePhase*5.7)*0.05 + sin(firePhase*13.1)*0.03 + random(-0.02,0.02);
+  fireIntensity = constrain(fireIntensity, 0.3, 0.95);
+}
+function drawFireLight() {
+  fireLightBuffer.clear();
+  let fi = fireIntensity;
+  drawFireGlow(fireLightBuffer, width*0.05, height*1.05, fi*0.7);
+  drawFireGlow(fireLightBuffer, width*0.95, height*1.05, fi*0.5);
+  drawFireGlow(fireLightBuffer, width*0.5, height*-0.1, fi*0.15);
+}
+function drawFireGlow(buf, fx, fy, intensity) {
+  let maxR = max(width,height)*1.2, steps = 20;
+  buf.noStroke();
+  for (let i=steps; i>=0; i--) {
+    let t = i/steps, r = maxR*t;
+    let a = (1-t)*intensity*60;
+    buf.fill(lerp(FIRE_COLOR[0],30,t*0.7), lerp(FIRE_COLOR[1],15,t*0.8),
+             lerp(FIRE_COLOR[2],5,t*0.9), a);
+    buf.ellipse(fx, fy, r*2, r*2);
+  }
+}
+
+// ─────────────────────────────────────
+//  Artistic Progress Indicator (top)
+//  — carved stone glyph ring —
+// ─────────────────────────────────────
+function drawProgressIndicator(progress, phase) {
+  // phase: 0=idle, 1=accumulating stillness, 2=imprinting
+
+  let cx = width / 2, cy = 52;
+  let radius = 22;
+  let depthCol = getDepthPigmentColor(smoothDepth);
+
+  push();
+  translate(cx, cy);
+
+  if (phase === 0) {
+    // Idle: faint carved circle
+    noFill();
+    stroke(120, 90, 55, 20);
+    strokeWeight(1);
+    ellipse(0, 0, radius*2, radius*2);
+
+    // Small center dot
+    noStroke();
+    fill(120, 90, 55, 15);
+    ellipse(0, 0, 4, 4);
+
+    pop();
+    return;
+  }
+
+  let p = constrain(progress, 0, 1);
+  let pulse = (1 + sin(frameCount * 0.12)) * 0.5;
+
+  // Outer ring: carved stone groove (always visible)
+  noFill();
+  stroke(60, 45, 30, 40);
+  strokeWeight(3);
+  ellipse(0, 0, radius*2+6, radius*2+6);
+
+  // Inner decorative ring
+  stroke(80, 60, 35, 25);
+  strokeWeight(0.5);
+  ellipse(0, 0, radius*2+14, radius*2+14);
+  ellipse(0, 0, radius*2-4, radius*2-4);
+
+  // ★ Progress arc — the main fill
+  if (p > 0) {
+    let arcEnd = -HALF_PI + p * TWO_PI;
+    noFill();
+
+    // Glow arc
+    let glowAlpha = phase === 2 ? 40 + pulse * 30 : 20 + pulse * 10;
+    stroke(depthCol[0], depthCol[1], depthCol[2], glowAlpha);
+    strokeWeight(8);
+    strokeCap(ROUND);
+    arc(0, 0, radius*2, radius*2, -HALF_PI, arcEnd);
+
+    // Core arc
+    let coreAlpha = phase === 2 ? 180 + pulse * 75 : 80 + pulse * 40;
+    stroke(depthCol[0], depthCol[1], depthCol[2], coreAlpha);
+    strokeWeight(3);
+    arc(0, 0, radius*2, radius*2, -HALF_PI, arcEnd);
+
+    // Bright leading edge
+    let edgeX = cos(arcEnd) * radius;
+    let edgeY = sin(arcEnd) * radius;
+    noStroke();
+    fill(depthCol[0]+60, depthCol[1]+40, depthCol[2]+20, coreAlpha);
+    ellipse(edgeX, edgeY, 5 + pulse*3, 5 + pulse*3);
+    fill(depthCol[0]+60, depthCol[1]+40, depthCol[2]+20, coreAlpha*0.2);
+    ellipse(edgeX, edgeY, 14 + pulse*6, 14 + pulse*6);
+  }
+
+  // Tick marks (12 positions like a clock — carved notches)
+  for (let i = 0; i < 12; i++) {
+    let a = -HALF_PI + (i / 12) * TWO_PI;
+    let filled = p >= i / 12;
+    let inner = radius - 3, outer = radius + 3;
+    let alpha = filled ? (80 + pulse * 40) : 18;
+    stroke(filled ? depthCol[0] : 80, filled ? depthCol[1] : 60,
+           filled ? depthCol[2] : 35, alpha);
+    strokeWeight(filled ? 1.5 : 0.8);
+    line(cos(a)*inner, sin(a)*inner, cos(a)*outer, sin(a)*outer);
+  }
+
+  // 4 cardinal rune marks (decorative glyphs)
+  let runeAlpha = 20 + p * 30;
+  noStroke();
+  fill(depthCol[0], depthCol[1], depthCol[2], runeAlpha);
+  let runeR = radius + 20;
+  // top
+  drawRune(0, -runeR, p);
+  // bottom
+  drawRune(0, runeR, p);
+  // left
+  drawRune(-runeR, 0, p);
+  // right
+  drawRune(runeR, 0, p);
+
+  // Center: depth-colored dot
+  noStroke();
+  let centerAlpha = phase === 2 ? 150 + pulse * 100 : 40 + p * 60;
+  fill(depthCol[0], depthCol[1], depthCol[2], centerAlpha);
+  ellipse(0, 0, 6 + p * 3, 6 + p * 3);
+  fill(depthCol[0]+40, depthCol[1]+30, depthCol[2]+15, centerAlpha * 0.5);
+  ellipse(0, 0, 3, 3);
+
+  // Text label below ring
+  if (phase === 1) {
+    let pct = floor(p * 100);
+    drawCaveText(`${pct}%`, 0, radius + 34, 11, constrain(p * 120, 20, 100));
+  } else if (phase === 2) {
+    let pct = floor(p * 100);
+    drawCaveText('imprinting', 0, radius + 34, 10, 80 + pulse * 60);
+    drawCaveText(`${pct}%`, 0, radius + 48, 11, 100 + pulse * 80);
+  }
+
+  pop();
+}
+
+function drawRune(x, y, progress) {
+  // Tiny decorative rune-like marks
+  push();
+  translate(x, y);
+  let s = 4 + progress * 2;
+  rectMode(CENTER);
+  rotate(QUARTER_PI);
+  rect(0, 0, s, s);
+  pop();
+}
+
+function drawCaveText(txt, x, y, size, alpha) {
+  push();
+  textAlign(CENTER, CENTER);
+  textFont('Cormorant Garamond');
+  textStyle(ITALIC);
+  textSize(size);
+  fill(180, 140, 80, alpha);
+  text(txt, x, y);
+  pop();
+}
+
+// ─────────────────────────────────────
+//  Shadow Drawing with Depth Color
+// ─────────────────────────────────────
+function drawLiveShadow(motionLevel) {
+  if (!smoothedKP) return;
+  let df = constrain(motionLevel, 0, 1);
+  let shadowAlpha = map(df, 0, 1, 180, 40);
+  drawBodySilhouette(null, shadowAlpha, false, smoothDepth);
+}
+
+function burnImprint() {
+  if (!smoothedKP) return;
+  imprintCount++;
+  lastImprintTime = frameCount;
+
+  let baseAlpha = map(imprintCount, 1, 30, 130, 65);
+  baseAlpha = max(baseAlpha, 45);
+
+  drawBodySilhouette(imprintBuffer, baseAlpha, true, smoothDepth);
+  drawOchreAccents(imprintBuffer, smoothDepth);
+
+  if (audioStarted && soundOn) triggerImprintSound();
+
+  document.getElementById('imprint-count').textContent =
+    `${imprintCount} ${imprintCount===1?'imprint':'imprints'}`;
+}
+
+function drawBodySilhouette(targetBuffer, alpha, isPermanent, depth) {
+  let kp = smoothedKP;
+  let buf = targetBuffer || window;
+
+  // ★ Color from depth
+  let depthCol = getDepthColor(depth);
+  let col = isPermanent
+    ? [depthCol[0]*0.3, depthCol[1]*0.3, depthCol[2]*0.3]
+    : [depthCol[0]*0.25, depthCol[1]*0.25, depthCol[2]*0.25];
+
+  // Accent color for permanent imprints
+  let accentCol = isPermanent ? depthCol : col;
+
+  // Body chains
+  for (let chain of BODY_CHAINS) {
+    let valid = chain.every(idx => kp[idx] && kp[idx].score > 0.2);
+    if (!valid) continue;
+    let pts = chain.map(idx => ({x: kp[idx].x, y: kp[idx].y}));
+
+    let passes = isPermanent ? [30,20,12] : [24,16,9];
+    let alphas = isPermanent
+      ? [alpha*0.12, alpha*0.3, alpha*0.75]
+      : [alpha*0.06, alpha*0.18, alpha*0.45];
+
+    for (let p = 0; p < passes.length; p++) {
+      buf.noFill();
+      let useCol = p === 2 && isPermanent ? accentCol : col;
+      buf.stroke(useCol[0], useCol[1], useCol[2], alphas[p]);
+      buf.strokeWeight(passes[p]);
+      buf.strokeCap(ROUND); buf.strokeJoin(ROUND);
+      buf.beginShape();
+      buf.curveVertex(pts[0].x, pts[0].y);
+      for (let pt of pts) buf.curveVertex(pt.x, pt.y);
+      buf.curveVertex(pts[pts.length-1].x, pts[pts.length-1].y);
+      buf.endShape();
+    }
+  }
+
+  // Torso fill
+  let torsoIdx = [5,6,12,11];
+  if (torsoIdx.every(i => kp[i] && kp[i].score > 0.2)) {
+    buf.noStroke();
+    buf.fill(col[0], col[1], col[2], alpha*0.65);
+    buf.beginShape();
+    for (let i of torsoIdx) buf.vertex(kp[i].x, kp[i].y);
+    buf.endShape(CLOSE);
+
+    if (isPermanent) {
+      buf.fill(accentCol[0], accentCol[1], accentCol[2], alpha*0.15);
+      let cx2 = (kp[5].x+kp[6].x+kp[11].x+kp[12].x)/4;
+      let cy2 = (kp[5].y+kp[6].y+kp[11].y+kp[12].y)/4;
+      buf.beginShape();
+      for (let i of torsoIdx) {
+        let dx=kp[i].x-cx2, dy=kp[i].y-cy2;
+        let len=Math.sqrt(dx*dx+dy*dy)||1;
+        buf.vertex(kp[i].x+(dx/len)*18, kp[i].y+(dy/len)*18);
+      }
+      buf.endShape(CLOSE);
+    }
+  }
+
+  // Head
+  if (kp[0] && kp[0].score > 0.2) {
+    let hs = 40;
+    if (kp[5]&&kp[6]&&kp[5].score>0.2&&kp[6].score>0.2)
+      hs = dist(kp[5].x,kp[5].y,kp[6].x,kp[6].y)*0.65;
+    buf.noStroke();
+    buf.fill(col[0], col[1], col[2], alpha*0.75);
+    buf.ellipse(kp[0].x, kp[0].y, hs, hs*1.15);
+    buf.fill(col[0], col[1], col[2], alpha*0.12);
+    buf.ellipse(kp[0].x, kp[0].y, hs*1.6, hs*1.8);
+  }
+
+  // Joint dots (handprints at extremities)
+  if (isPermanent) {
+    buf.noStroke();
+    for (let i = 0; i < kp.length; i++) {
+      if (!kp[i] || kp[i].score < 0.2) continue;
+      let isExt = [9,10,15,16].includes(i);
+      let ds = isExt ? random(12,20) : random(5,10);
+
+      // ★ Use accent/depth color for permanent marks
+      let jcol = isExt ? accentCol : col;
+      buf.fill(jcol[0], jcol[1], jcol[2], alpha*(isExt?0.9:0.4));
+      buf.ellipse(kp[i].x, kp[i].y, ds, ds);
+
+      if (isExt) {
+        for (let f=0; f<5; f++) {
+          let fa=random(TWO_PI), fr=random(8,18), fs=random(3,7);
+          buf.fill(accentCol[0], accentCol[1], accentCol[2], alpha*0.35);
+          buf.ellipse(kp[i].x+cos(fa)*fr, kp[i].y+sin(fa)*fr, fs, fs);
+        }
+      }
+    }
+  }
+}
+
+function drawOchreAccents(buf, depth) {
+  if (!smoothedKP) return;
+  let kp = smoothedKP;
+  let pigCol = getDepthPigmentColor(depth);
+
+  buf.noStroke();
+  for (let i = 0; i < kp.length; i++) {
+    if (!kp[i] || kp[i].score < 0.2) continue;
+    let nd = [9,10,15,16].includes(i) ? 14 : 5;
+    for (let d = 0; d < nd; d++) {
+      let angle=random(TWO_PI), r=random(10,40);
+      let x=kp[i].x+cos(angle)*r, y=kp[i].y+sin(angle)*r;
+      let s = random(1,4);
+      buf.fill(pigCol[0]+random(-25,25), pigCol[1]+random(-20,20),
+               pigCol[2]+random(-10,10), random(15,45));
+      buf.ellipse(x, y, s, s);
+    }
+  }
+}
+
+// ─────────────────────────────────────
+//  Audio
+// ─────────────────────────────────────
+function initAudio() {
+  let masterReverb = new Tone.Reverb({decay:12,wet:0.6}).toDestination();
+  droneFilter = new Tone.Filter({frequency:200,type:'lowpass',rolloff:-24}).connect(masterReverb);
+  caveDrone = new Tone.PolySynth(Tone.Synth, {
+    oscillator:{type:'sine'}, envelope:{attack:6,decay:4,sustain:0.9,release:8}, volume:-22,
+  }).connect(droneFilter);
+  caveDrone.triggerAttack(['A1','E2']);
+
+  crackleFilter = new Tone.Filter({frequency:3000,type:'bandpass',Q:2}).connect(masterReverb);
+  fireCrackle = new Tone.Noise({type:'brown',volume:-30}).connect(crackleFilter);
+  fireCrackle.start();
+
+  let windFilter = new Tone.Filter({frequency:150,type:'lowpass',rolloff:-24}).connect(masterReverb);
+  windNoise = new Tone.Noise({type:'pink',volume:-38}).connect(windFilter);
+  windNoise.start();
+
+  let imprintDelay = new Tone.FeedbackDelay({delayTime:'4n',feedback:0.4,wet:0.3}).connect(masterReverb);
+  imprintTone = new Tone.PolySynth(Tone.Synth, {
+    oscillator:{type:'triangle'}, envelope:{attack:0.05,decay:4,sustain:0,release:6}, volume:-12,
+  }).connect(imprintDelay);
+}
+
+function triggerImprintSound() {
+  let notes = [['A2','E3'],['D3','A3'],['E2','B2'],['A2','D3','F#3'],['E2','A2','C#3']];
+  imprintTone.triggerAttackRelease(notes[imprintCount%notes.length], '2n', undefined, 0.4);
+  crackleFilter.frequency.rampTo(5000, 0.1);
+  setTimeout(() => crackleFilter.frequency.rampTo(2500, 1), 200);
+}
+
+function updateAudio(m) {
+  if (!audioStarted || !soundOn) return;
+  m = constrain(m, 0, 1);
+  droneFilter.frequency.rampTo(map(m,0,1,150,350), 1);
+  caveDrone.volume.rampTo(map(m,0,1,-24,-18), 0.5);
+  fireCrackle.volume.rampTo(map(fireIntensity,0.3,0.95,-35,-22), 0.2);
+  crackleFilter.frequency.rampTo(map(fireIntensity,0.3,0.95,1500,4000), 0.3);
+}
+
+function toggleSound() {
+  soundOn = !soundOn;
+  document.getElementById('sound-toggle').textContent = soundOn ? '♪ Sound' : '♪ Muted';
+  Tone.Destination.mute = !soundOn;
+}
+
+// ─────────────────────────────────────
+//  Setup & PoseNet
+// ─────────────────────────────────────
+function setup() {
+  createCanvas(windowWidth, windowHeight).parent(document.body);
+  caveWallBuffer = createGraphics(width,height);
+  imprintBuffer = createGraphics(width,height);
+  fireLightBuffer = createGraphics(width,height);
+  imprintBuffer.clear(); fireLightBuffer.clear();
+  noiseSeed(42);
+  generateCaveWall();
+
+  for (let i=0;i<40;i++) embers.push(new Ember());
+  for (let i=0;i<60;i++) dustMotes.push(new DustMote());
+
+  video = createCapture(VIDEO, ()=>console.log('Camera ready'));
+  video.size(640,480); video.hide();
+  poseNet = ml5.poseNet(video, {
+    flipHorizontal:true, detectionType:'single',
+    maxPoseDetections:1, scoreThreshold:0.5, nmsRadius:20,
+  }, onModelReady);
+  poseNet.on('pose', onPoseDetected);
+
+  pixelDensity(1); colorMode(RGB,255);
+
+  document.getElementById('start-btn').addEventListener('click', async () => {
+    document.getElementById('start-overlay').classList.add('hidden');
+    await Tone.start(); audioStarted = true; initAudio();
+    setTimeout(()=>{document.getElementById('start-overlay').style.display='none';},2500);
+  });
+  document.getElementById('sound-toggle').addEventListener('click', toggleSound);
+}
+
+function onModelReady() {
+  modelReady = true;
+  document.getElementById('loading-overlay').classList.add('hidden');
+  setTimeout(()=>{document.getElementById('loading-overlay').style.display='none';},1800);
+}
+function onPoseDetected(poses) {
+  if (poses.length>0 && poses[0].pose.score>0.15) {
+    pose=poses[0].pose; bodyDetected=true;
+  } else { bodyDetected=false; }
+}
+
+function updateSmoothedKeypoints() {
+  if (!pose) return;
+  let kp = pose.keypoints;
+  let sx=width/640, sy=height/480;
+  if (!smoothedKP) {
+    smoothedKP = kp.map(k=>({x:k.position.x*sx, y:k.position.y*sy, score:k.score}));
+  } else {
+    for (let i=0;i<kp.length;i++) {
+      smoothedKP[i].score = kp[i].score;
+      if (kp[i].score>0.2) {
+        smoothedKP[i].x = lerp(smoothedKP[i].x, kp[i].position.x*sx, 0.25);
+        smoothedKP[i].y = lerp(smoothedKP[i].y, kp[i].position.y*sy, 0.25);
+      }
+    }
+  }
+}
+
+function calculateMotion() {
+  if (!pose) return 0;
+  let kp=pose.keypoints, total=0, cnt=0;
+  if (prevKeypoints) {
+    for (let i=0;i<kp.length;i++) {
+      if (kp[i].score>0.3 && prevKeypoints[i].score>0.3) {
+        let d=dist(kp[i].position.x,kp[i].position.y,
+                   prevKeypoints[i].position.x,prevKeypoints[i].position.y);
+        let w=[7,8,9,10].includes(i)?2.0:1;
+        total+=d*w; cnt+=w;
+      }
+    }
+  }
+  prevKeypoints = kp.map(k=>({score:k.score,position:{x:k.position.x,y:k.position.y}}));
+  return cnt>0 ? total/cnt : 0;
+}
+
+// ─────────────────────────────────────
+//  Imprint Glow (body outline during burn)
+// ─────────────────────────────────────
+function drawImprintGlow(progress) {
+  if (!smoothedKP) return;
+  let kp = smoothedKP;
+  let pulse = (1+sin(frameCount*0.15))*0.5;
+  let depthCol = getDepthPigmentColor(smoothDepth);
+  let glowAlpha = progress * (35+pulse*30);
+
+  noStroke();
+  for (let i=0;i<kp.length;i++) {
+    if (!kp[i]||kp[i].score<0.2) continue;
+    let s = ([9,10,15,16].includes(i)?60:35) * (0.8+progress*0.5);
+    fill(depthCol[0],depthCol[1],depthCol[2],glowAlpha);
+    ellipse(kp[i].x,kp[i].y,s,s);
+  }
+  if (progress>0.4) {
+    for (let chain of BODY_CHAINS) {
+      let valid=chain.every(idx=>kp[idx]&&kp[idx].score>0.2);
+      if (!valid) continue;
+      noFill();
+      stroke(depthCol[0],depthCol[1],depthCol[2],glowAlpha*0.8);
+      strokeWeight(2+pulse*3);
+      let pts=chain.map(idx=>({x:kp[idx].x,y:kp[idx].y}));
+      beginShape();
+      curveVertex(pts[0].x,pts[0].y);
+      for(let p of pts) curveVertex(p.x,p.y);
+      curveVertex(pts[pts.length-1].x,pts[pts.length-1].y);
+      endShape();
+    }
+  }
+}
+
+// ─────────────────────────────────────
+//  Vignette & Fire Edges
+// ─────────────────────────────────────
+function drawVignette() {
+  noStroke();
+  for (let i=0;i<15;i++) {
+    let t=i/15, a=(1-t)*100;
+    fill(8,5,3,a);
+    rect(0,0,width,height*t*0.15);
+    rect(0,height-height*t*0.12,width,height*t*0.12);
+    rect(0,0,width*t*0.1,height);
+    rect(width-width*t*0.1,0,width*t*0.1,height);
+  }
+}
+function drawFireEdges() {
+  let fi=fireIntensity; noStroke();
+  let f1=fi*(0.8+sin(firePhase*3.1)*0.2);
+  for(let i=8;i>=0;i--) {
+    let t=i/8, r=(100+t*250)*f1;
+    fill(255*f1,120*f1,20*f1,(1-t)*15*f1);
+    ellipse(0,height,r*2,r*1.5);
+  }
+  let f2=fi*0.6*(0.8+sin(firePhase*2.7+1)*0.2);
+  for(let i=6;i>=0;i--) {
+    let t=i/6, r=(80+t*180)*f2;
+    fill(240*f2,100*f2,15*f2,(1-t)*12*f2);
+    ellipse(width,height,r*2,r*1.5);
+  }
+}
+
+// ─────────────────────────────────────
+//  Main Draw
+// ─────────────────────────────────────
+function draw() {
+  if (!modelReady) { background(10,6,4); return; }
+
+  // Motion
+  if (bodyDetected && pose) {
+    globalMotion = constrain(calculateMotion()/15, 0, 1);
+    updateSmoothedKeypoints();
+  } else { globalMotion *= 0.9; }
+  smoothMotion = lerp(smoothMotion, globalMotion, 0.12);
+
+  // ★ Depth estimation
+  bodyDepth = estimateDepth();
+  smoothDepth = lerp(smoothDepth, bodyDepth, 0.08);
+
+  // ★★ RELAXED Stillness tracking
+  if (smoothMotion < STILL_MOTION_THRESHOLD && bodyDetected) {
+    stillTimer++;
+  } else {
+    stillTimer = max(0, stillTimer - STILL_DECAY_RATE);
+    if (smoothMotion > STILL_MOTION_THRESHOLD * 1.5) {
+      // Only cancel imprint if motion is significantly above threshold
+      if (isImprinting && smoothMotion > STILL_MOTION_THRESHOLD * 2) {
+        isImprinting = false;
+        imprintProgress = max(0, imprintProgress - 0.05);
+      }
+    }
+  }
+
+  // Imprint trigger
+  if (stillTimer >= STILL_THRESHOLD && !isImprinting
+      && frameCount - lastImprintTime > 150) {
+    isImprinting = true;
+    imprintProgress = 0;
+  }
+
+  if (isImprinting) {
+    imprintProgress += 1.0 / IMPRINT_DURATION;
+    if (imprintProgress >= 1.0) {
+      burnImprint();
+      isImprinting = false;
+      imprintProgress = 0;
+      stillTimer = 0;
+    }
+  }
+
+  // Fire
+  updateFireLight();
+  drawFireLight();
+
+  // ═══ RENDER ═══
+  image(caveWallBuffer, 0, 0);
+
+  push(); blendMode(MULTIPLY);
+  tint(255,255); image(imprintBuffer,0,0); pop();
+
+  if (bodyDetected && smoothedKP) drawLiveShadow(smoothMotion);
+  if (isImprinting && smoothedKP) drawImprintGlow(imprintProgress);
+
+  push(); blendMode(ADD);
+  tint(255, fireIntensity*255);
+  image(fireLightBuffer,0,0); pop();
+
+  drawVignette();
+  for (let e of embers) { e.update(); e.display(); }
+  for (let d of dustMotes) { d.update(); d.display(fireIntensity); }
+  drawFireEdges();
+
+  // ★★★ Progress indicator at top
+  let progressPhase = 0;  // idle
+  let progressValue = 0;
+  if (isImprinting) {
+    progressPhase = 2;
+    progressValue = imprintProgress;
+  } else if (bodyDetected && smoothMotion < STILL_MOTION_THRESHOLD) {
+    progressPhase = 1;
+    progressValue = constrain(stillTimer / STILL_THRESHOLD, 0, 1);
+  }
+  drawProgressIndicator(progressValue, progressPhase);
+
+  // HUD status text
+  let hudStatus = document.getElementById('hud-status');
+  if (!bodyDetected) {
+    hudStatus.textContent = 'step into the firelight...';
+  } else if (isImprinting) {
+    hudStatus.textContent = 'your shadow becomes stone...';
+  } else if (smoothMotion < STILL_MOTION_THRESHOLD) {
+    hudStatus.textContent = 'holding still...';
+  } else {
+    hudStatus.textContent = 'move to explore · hold still to imprint';
+  }
+
+  updateAudio(smoothMotion);
+
+  // Slow erosion
+  if (frameCount%300===0 && imprintCount>0) {
+    imprintBuffer.noStroke();
+    imprintBuffer.fill(42,30,20,1);
+    imprintBuffer.rect(0,0,width,height);
+  }
+}
+
+function windowResized() {
+  resizeCanvas(windowWidth, windowHeight);
+  let oldImprint = imprintBuffer;
+  caveWallBuffer = createGraphics(width,height);
+  imprintBuffer = createGraphics(width,height);
+  fireLightBuffer = createGraphics(width,height);
+  noiseSeed(42); generateCaveWall();
+  imprintBuffer.image(oldImprint, 0, 0, width, height);
+  smoothedKP = null;
+}
+</script>
+</body>
+</html>
